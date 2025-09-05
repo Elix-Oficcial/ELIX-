@@ -1,0 +1,2740 @@
+import flet as ft
+import mysql.connector
+from mysql.connector import Error
+from datetime import datetime
+import threading
+import os
+import time
+import socket
+import logging
+import random
+
+# Configuración de logging para depuración
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# Configuración de la base de datos (remota)
+DB_CONFIG = {
+    "host": "localhost",
+    "user": "root",
+    "password": "1234",
+    "database": "elix_app"
+}
+
+# ============================================================
+# MODELO DE MENSAJES (CHAT GRUPAL)
+# ============================================================
+class Message:
+    def __init__(self, user_name: str, text: str, message_type: str, avatar_url: str = None, image_url: str = None):
+        self.user_name = user_name
+        self.text = text
+        self.message_type = message_type
+        self.avatar_url = avatar_url or "https://i.postimg.cc/Nj3rnnNV/elix-logo.png"
+        self.image_url = image_url
+        self.time = datetime.now().strftime("%H:%M")
+
+# ============================================================
+# BASE DE DATOS / HELP
+# ============================================================
+def crear_conexion():
+    try:
+        return mysql.connector.connect(**DB_CONFIG)
+    except Error as e:
+        logger.error(f"Error al conectar a MySQL: {e}")
+        return None
+
+def admin_existe(correo, contraseña):
+    conexion = crear_conexion()
+    if not conexion:
+        return False
+    try:
+        cursor = conexion.cursor()
+        cursor.execute(
+            "SELECT 1 FROM administradores WHERE correo=%s AND contraseña=%s LIMIT 1",
+            (correo, contraseña)
+        )
+        return cursor.fetchone() is not None
+    except Error as e:
+        logger.error(f"Error en admin_existe: {e}")
+        return False
+    finally:
+        cursor.close()
+        conexion.close()
+
+def usuario_existe(correo, nombre_unico):
+    conexion = crear_conexion()
+    if not conexion:
+        return False
+    try:
+        cursor = conexion.cursor()
+        cursor.execute(
+            "SELECT 1 FROM usuarios WHERE correo=%s OR nombre_unico=%s LIMIT 1",
+            (correo, nombre_unico)
+        )
+        return cursor.fetchone() is not None
+    except Error as e:
+        logger.error(f"Error en usuario_existe: {e}")
+        return False
+    finally:
+        cursor.close()
+        conexion.close()
+
+def guardar_usuario(correo, nombre_usuario, nombre_unico, fecha_nacimiento, contraseña):
+    conexion = crear_conexion()
+    if not conexion:
+        return False
+    try:
+        cursor = conexion.cursor()
+        cursor.execute(
+            "INSERT INTO usuarios (correo, nombre_usuario, nombre_unico, fecha_nacimiento, contraseña) VALUES (%s, %s, %s, %s, %s)",
+            (correo, nombre_usuario, nombre_unico, fecha_nacimiento, contraseña)
+        )
+        usuario_id = cursor.lastrowid
+        cursor.execute(
+            "INSERT INTO perfiles (usuario_id, descripcion) VALUES (%s, %s)",
+            (usuario_id, "Descripción predeterminada")
+        )
+        conexion.commit()
+        return True
+    except Error as e:
+        logger.error(f"Error en guardar_usuario: {e}")
+        return False
+    finally:
+        cursor.close()
+        conexion.close()
+
+def obtener_perfil_por_correo(correo):
+    conexion = crear_conexion()
+    if not conexion:
+        return None
+    try:
+        cursor = conexion.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT u.id, u.correo, u.nombre_usuario, u.nombre_unico, u.fecha_nacimiento,
+                   p.foto_perfil, p.descripcion, p.ultima_actualizacion
+            FROM usuarios u
+            LEFT JOIN perfiles p ON u.id = p.usuario_id
+            WHERE u.correo = %s
+            """,
+            (correo,)
+        )
+        perfil = cursor.fetchone()
+        if not perfil:
+            return {
+                "id": 0,
+                "correo": correo,
+                "nombre_usuario": "Usuario Élix",
+                "nombre_unico": "@usuario",
+                "descripcion": "",
+                "foto_perfil": None,
+                "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            }
+        return perfil
+    except Error as e:
+        logger.error(f"Error en obtener_perfil_por_correo: {e}")
+        return None
+    finally:
+        cursor.close()
+        conexion.close()
+
+def actualizar_perfil(usuario_id, foto_perfil=None, descripcion=None):
+    campos, valores = [], []
+    if foto_perfil is not None:
+        campos.append("foto_perfil=%s")
+        valores.append(foto_perfil)
+    if descripcion is not None:
+        campos.append("descripcion=%s")
+        valores.append(descripcion)
+    if not campos:
+        return False
+    valores.append(usuario_id)
+    sql = f"UPDATE perfiles SET {', '.join(campos)} WHERE usuario_id=%s"
+    conexion = crear_conexion()
+    if not conexion:
+        return False
+    try:
+        cursor = conexion.cursor()
+        cursor.execute(sql, tuple(valores))
+        conexion.commit()
+        return cursor.rowcount > 0
+    except Error as e:
+        logger.error(f"Error en actualizar_perfil: {e}")
+        return False
+    finally:
+        cursor.close()
+        conexion.close()
+
+def actualizar_usuario(correo, nombre_usuario=None, nombre_unico=None, fecha_nacimiento=None, contraseña=None):
+    campos, valores = [], []
+    if nombre_usuario:
+        campos.append("nombre_usuario=%s")
+        valores.append(nombre_usuario)
+    if nombre_unico:
+        campos.append("nombre_unico=%s")
+        valores.append(nombre_unico)
+    if fecha_nacimiento:
+        campos.append("fecha_nacimiento=%s")
+        valores.append(fecha_nacimiento)
+    if contraseña:
+        campos.append("contraseña=%s")
+        valores.append(contraseña)
+    if not campos:
+        return False
+    valores.append(correo)
+    sql = f"UPDATE usuarios SET {', '.join(campos)} WHERE correo=%s"
+    conexion = crear_conexion()
+    if not conexion:
+        return False
+    try:
+        cursor = conexion.cursor()
+        cursor.execute(sql, tuple(valores))
+        conexion.commit()
+        return cursor.rowcount > 0
+    except Error as e:
+        logger.error(f"Error en actualizar_usuario: {e}")
+        return False
+    finally:
+        cursor.close()
+        conexion.close()
+
+def eliminar_usuario(correo):
+    conexion = crear_conexion()
+    if not conexion:
+        return False
+    try:
+        cursor = conexion.cursor()
+        cursor.execute("DELETE FROM usuarios WHERE correo=%s", (correo,))
+        conexion.commit()
+        return cursor.rowcount > 0
+    except Error as e:
+        logger.error(f"Error en eliminar_usuario: {e}")
+        return False
+    finally:
+        cursor.close()
+        conexion.close()
+
+def actualizar_contraseña(correo, nueva_contraseña):
+    return actualizar_usuario(correo, contraseña=nueva_contraseña)
+
+def correo_valido(correo):
+    return "@gmail.com" in correo or "@hotmail.com" in correo
+
+def fecha_valida_dropdowns(dia, mes, año):
+    try:
+        fecha = datetime(int(año), int(mes), int(dia))
+        return fecha.strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+def truncate_text(text, max_length):
+    if not text:
+        return ""
+    if len(text) > max_length:
+        return f"{text[:max_length]}..."
+    return text
+
+# ============================================================
+# FUNCIONES PARA GRUPOS
+# ============================================================
+def guardar_grupo(nombre, descripcion, codigo, es_temporal, mensajes_temporales, correo_creador):
+    conexion = crear_conexion()
+    if not conexion:
+        return False
+    try:
+        cursor = conexion.cursor()
+        cursor.execute("SELECT id FROM usuarios WHERE correo = %s", (correo_creador,))
+        usuario_result = cursor.fetchone()
+        if not usuario_result:
+            logger.error(f"Usuario con correo {correo_creador} no encontrado")
+            return False
+        creador_id = usuario_result[0]
+        cursor.execute(
+            "INSERT INTO grupos (nombre, descripcion, codigo, creador_id) VALUES (%s, %s, %s, %s)",
+            (nombre, descripcion, codigo, creador_id)
+        )
+        grupo_id = cursor.lastrowid
+        try:
+            cursor.execute(
+                "INSERT INTO miembros_grupo (grupo_id, correo_usuario, es_creador) VALUES (%s, %s, %s)",
+                (grupo_id, correo_creador, True)
+            )
+        except Error as e:
+            logger.warning(f"No se pudo insertar en miembros_grupo: {e}")
+        conexion.commit()
+        return grupo_id
+    except Error as e:
+        logger.error(f"Error en guardar_grupo: {e}")
+        return False
+    finally:
+        if conexion.is_connected():
+            cursor.close()
+            conexion.close()
+
+def obtener_grupo_por_codigo(codigo):
+    conexion = crear_conexion()
+    if not conexion:
+        return None
+    try:
+        cursor = conexion.cursor(dictionary=True)
+        cursor.execute(
+            "SELECT id, nombre, descripcion FROM grupos WHERE codigo = %s",
+            (codigo,)
+        )
+        return cursor.fetchone()
+    except Error as e:
+        logger.error(f"Error en obtener_grupo_por_codigo: {e}")
+        return None
+    finally:
+        cursor.close()
+        conexion.close()
+
+# ============================================================
+# COMPONENTES DE CHAT
+# ============================================================
+def mi_mensaje(user_name: str, text: str, time: str, avatar_url: str = None, image_url: str = None):
+    avatar_url = avatar_url or "https://i.postimg.cc/Nj3rnnNV/elix-logo.png"
+    if image_url:
+        contenido = ft.Image(
+            src=image_url,
+            width=200,
+            height=200,
+            fit=ft.ImageFit.CONTAIN,
+            border_radius=ft.border_radius.all(12),
+        )
+    else:
+        contenido = ft.Text(
+            text,
+            color="#FFFFFF",
+            no_wrap=False,
+            max_lines=None,
+            size=14,
+        )
+    return ft.Container(
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.END,
+            controls=[
+                ft.Column(
+                    spacing=4,
+                    controls=[
+                        ft.Text(user_name, color="#BBBBBB", size=11, weight=ft.FontWeight.BOLD, text_align=ft.TextAlign.RIGHT),
+                        ft.Container(
+                            content=ft.Column(
+                                controls=[
+                                    contenido,
+                                    ft.Text(time, color="#999999", size=10, italic=True, text_align=ft.TextAlign.RIGHT),
+                                ],
+                                spacing=5,
+                                horizontal_alignment=ft.CrossAxisAlignment.END,
+                            ),
+                            gradient=ft.LinearGradient(
+                                colors=["#B100FF", "#8A00CC"],
+                                begin=ft.Alignment(-1, -1),
+                                end=ft.Alignment(1, 1)
+                            ),
+                            padding=12,
+                            border_radius=18,
+                            margin=ft.Margin(left=80, right=0, top=0, bottom=0),
+                            shadow=ft.BoxShadow(
+                                spread_radius=1,
+                                blur_radius=8,
+                                color="#33B100FF",
+                                offset=ft.Offset(0, 2),
+                            ),
+                        ),
+                    ],
+                    horizontal_alignment=ft.CrossAxisAlignment.END,
+                ),
+                ft.Container(
+                    content=ft.CircleAvatar(
+                        radius=16,
+                        content=ft.Image(src=avatar_url, fit=ft.ImageFit.COVER),
+                        bgcolor="#B100FF",
+                    ),
+                    margin=ft.Margin(left=8, right=0, top=0, bottom=0)
+                ),
+            ],
+        ),
+        margin=ft.Margin(0, 0, 0, 8)
+    )
+
+def otro_mensaje(user_name: str, text: str, time: str, avatar_url: str = None, image_url: str = None):
+    avatar_url = avatar_url or "https://i.postimg.cc/Nj3rnnNV/elix-logo.png"
+    if image_url:
+        contenido = ft.Image(
+            src=image_url,
+            width=200,
+            height=200,
+            fit=ft.ImageFit.CONTAIN,
+            border_radius=ft.border_radius.all(12),
+        )
+    else:
+        contenido = ft.Text(
+            text,
+            color="#FFFFFF",
+            no_wrap=False,
+            max_lines=None,
+            size=14,
+        )
+    return ft.Container(
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.START,
+            controls=[
+                ft.Container(
+                    content=ft.CircleAvatar(
+                        radius=16,
+                        content=ft.Image(src=avatar_url, fit=ft.ImageFit.COVER),
+                        bgcolor="#333333",
+                    ),
+                    margin=ft.Margin(left=0, right=8, top=0, bottom=0)
+                ),
+                ft.Column(
+                    spacing=4,
+                    controls=[
+                        ft.Text(user_name, color="#BBBBBB", size=11, weight=ft.FontWeight.BOLD),
+                        ft.Container(
+                            content=ft.Column(
+                                controls=[
+                                    contenido,
+                                    ft.Text(time, color="#999999", size=10, italic=True),
+                                ],
+                                spacing=5,
+                                horizontal_alignment=ft.CrossAxisAlignment.START,
+                            ),
+                            bgcolor="#2A2A2A",
+                            padding=12,
+                            border_radius=18,
+                            margin=ft.Margin(left=0, right=80, top=0, bottom=0),
+                            border=ft.border.all(1, "#333333"),
+                            shadow=ft.BoxShadow(
+                                spread_radius=1,
+                                blur_radius=8,
+                                color="#1A000000",
+                                offset=ft.Offset(0, 2),
+                            ),
+                        ),
+                    ],
+                    horizontal_alignment=ft.CrossAxisAlignment.START,
+                ),
+            ],
+        ),
+        margin=ft.Margin(0, 0, 0, 8)
+    )
+
+# ============================================================
+# COMPONENTES MEJORADOS
+# ============================================================
+def crear_boton_gradiente(texto, color1="#B100FF", color2="#B300FF", width=280, height=50, on_click=None):
+    return ft.Container(
+        content=ft.Text(
+            texto,
+            color="#FFFFFF",
+            size=16,
+            weight=ft.FontWeight.BOLD,
+            text_align=ft.TextAlign.CENTER
+        ),
+        width=width,
+        height=height,
+        border_radius=25,
+        gradient=ft.LinearGradient(
+            colors=[color1, color2],
+            begin=ft.Alignment(-1, -1),
+            end=ft.Alignment(1, 1)
+        ),
+        alignment=ft.alignment.center,
+        animate=ft.Animation(300, "easeInOut"),
+        shadow=ft.BoxShadow(
+            spread_radius=1,
+            blur_radius=15,
+            color="#33" + color1.replace("#", ""),
+            offset=ft.Offset(0, 8),
+        ),
+        on_click=on_click,
+        ink=True
+    )
+
+def crear_campo_input(label, password=False, hint_text=None):
+    return ft.Container(
+        content=ft.TextField(
+            label=label,
+            password=password,
+            can_reveal_password=password,
+            hint_text=hint_text,
+            color="#FFFFFF",
+            border_color="#B100FF",
+            focused_border_color="#BB86FC",
+            cursor_color="#B100FF",
+            selection_color="#B100FF",
+            label_style=ft.TextStyle(color="#BBBBBB"),
+            hint_style=ft.TextStyle(color="#777777"),
+            text_style=ft.TextStyle(size=14),
+            content_padding=ft.Padding(15, 15, 15, 15),
+            border_radius=15,
+            filled=True,
+            fill_color="#1E1E1E",
+        ),
+        width=280,
+        margin=ft.Margin(0, 5, 0, 5),
+        animate=ft.Animation(200, "easeOut")
+    )
+
+def crear_container_flotante(contenido, padding=20):
+    return ft.Container(
+        content=contenido,
+        padding=padding,
+        margin=20,
+        border_radius=20,
+        bgcolor="#1A1A1A",
+        border=ft.border.all(1, "#333333"),
+        shadow=ft.BoxShadow(
+            spread_radius=1,
+            blur_radius=20,
+            color="#B100FF",
+            offset=ft.Offset(0, 10),
+        )
+    )
+
+def crear_logo_animado():
+    return ft.Container(
+        content=ft.Image(
+            src="https://i.postimg.cc/Nj3rnnNV/elix-logo.png",
+            fit=ft.ImageFit.COVER,
+            width=280
+        ),
+        animate_scale=ft.Animation(1000, "bounceOut"),
+        animate_opacity=ft.Animation(800, "easeOut"),
+        margin=ft.Margin(0, 0, 0, 30)
+    )
+
+def crear_tooltip_personalizado(mensaje, visible=False):
+    return ft.Container(
+        content=ft.Text(
+            mensaje,
+            color="#FFFFFF",
+            size=12,
+            text_align=ft.TextAlign.CENTER
+        ),
+        bgcolor="#333333",
+        padding=ft.Padding(10, 8, 10, 8),
+        border_radius=8,
+        border=ft.border.all(1, "#B100FF"),
+        visible=visible,
+        animate_opacity=ft.Animation(200, "easeOut"),
+        shadow=ft.BoxShadow(
+            spread_radius=1,
+            blur_radius=10,
+            color="#B100FF",
+            offset=ft.Offset(0, 4),
+        )
+    )
+
+def crear_fondo_con_imagen():
+    return ft.Container(
+        content=ft.Image(
+            src="https://i.postimg.cc/XqfLL684/Fondo-principal.png",
+            fit=ft.ImageFit.COVER,
+            width=1920,
+            height=1080,
+            repeat=ft.ImageRepeat.NO_REPEAT,
+        ),
+        expand=True,
+        alignment=ft.alignment.center,
+    )
+
+# ============================================================
+# APP FLET
+# ============================================================
+def main(page: ft.Page):
+    page.title = "Élix"
+    page.theme_mode = "dark"
+    page.bgcolor = "#0D0D0D"
+    page.window_width = 1920
+    page.window_height = 1080
+    page.window_resizable = True
+    page.session.set("user_email", None)
+    page_stack = []
+    colors = {
+        "bg": "#0D0D0D",
+        "card": "#1A1A1A",
+        "purple": "#B100FF",
+        "purple_light": "#D269FF",
+        "purple_medium": "#B300FF",
+        "purple_dark": "#7600A8",
+        "white": "#FFFFFF",
+        "gray": "#2A2A2A",
+        "gray_light": "#3A3A3A",
+        "red": "#FF3131",
+        "green": "#4EFF48",
+        "accent": "#9200D1"
+    }
+    active_tooltip = None
+    tooltip_timer = None
+
+    def show_tooltip(tooltip_container):
+        nonlocal active_tooltip, tooltip_timer
+        if active_tooltip:
+            active_tooltip.visible = False
+        if tooltip_timer:
+            tooltip_timer.cancel()
+        tooltip_container.visible = True
+        active_tooltip = tooltip_container
+        page.update()
+        tooltip_timer = threading.Timer(5.0, lambda: hide_tooltip(tooltip_container))
+        tooltip_timer.start()
+
+    def hide_tooltip(tooltip_container):
+        nonlocal active_tooltip
+        if tooltip_container == active_tooltip:
+            tooltip_container.visible = False
+            active_tooltip = None
+            page.update()
+
+    def on_page_click(e):
+        nonlocal active_tooltip
+        if active_tooltip:
+            hide_tooltip(active_tooltip)
+
+    def go_to(page_name):
+        page_stack.append(page_name)
+        page.clean()
+        content, appbar = pages[page_name]()
+        page.appbar = appbar
+        page.add(content)
+        page.update()
+
+    def go_back(e):
+        if len(page_stack) > 1:
+            page_stack.pop()
+            prev = page_stack[-1]
+            page.clean()
+            content, appbar = pages[prev]()
+            page.appbar = appbar
+            page.add(content)
+            page.update()
+
+    # ============================================================
+    # PÁGINA DE CREACIÓN DE GRUPOS
+    # ============================================================
+    def page_crear_grupo():
+        char_counter = ft.Text("0/600", color=ft.Colors.GREY_500, size=12)
+        description_field = None
+        group_name_field = None
+        temporal_group_switch = None
+        temporal_messages_switch = None
+
+        def on_description_change(e):
+            text_length = len(e.control.value)
+            char_counter.value = f"{text_length}/600"
+            page.update()
+
+        def on_group_name_change(e):
+            if len(e.control.value) > 30:
+                e.control.value = e.control.value[:30]
+                page.update()
+
+        def show_tooltip(e, message):
+            tooltip = ft.Container(
+                content=ft.Text(message, color=ft.Colors.WHITE, size=12, weight=ft.FontWeight.W_500),
+                bgcolor="#1A1A1A",
+                border=ft.border.all(1, "#333333"),
+                border_radius=12,
+                padding=ft.padding.all(15),
+                shadow=ft.BoxShadow(
+                    spread_radius=1,
+                    blur_radius=10,
+                    color=ft.Colors.BLACK38,
+                    offset=ft.Offset(0, 4)
+                ),
+                visible=True
+            )
+            page.overlay.append(tooltip)
+            page.update()
+            def hide_tooltip_delayed():
+                time.sleep(5)
+                if tooltip in page.overlay:
+                    page.overlay.remove(tooltip)
+                    page.update()
+            threading.Thread(target=hide_tooltip_delayed, daemon=True).start()
+
+        def hide_tooltip_on_click(e):
+            overlays_to_remove = [
+                overlay for overlay in page.overlay
+                if isinstance(overlay, ft.Container) and overlay.bgcolor == "#1A1A1A"
+            ]
+            for overlay in overlays_to_remove:
+                page.overlay.remove(overlay)
+            page.update()
+
+        def show_full_group_name(e, full_name):
+            tooltip = ft.Container(
+                content=ft.Text(full_name, color=ft.Colors.WHITE, size=14, weight=ft.FontWeight.W_500),
+                bgcolor="#1A1A1A",
+                border=ft.border.all(1, "#333333"),
+                border_radius=12,
+                padding=ft.padding.all(15),
+                shadow=ft.BoxShadow(
+                    spread_radius=1,
+                    blur_radius=10,
+                    color=ft.Colors.BLACK38,
+                    offset=ft.Offset(0, 4)
+                ),
+                visible=True
+            )
+            page.overlay.append(tooltip)
+            page.update()
+            def hide_full_name_delayed():
+                time.sleep(3)
+                if tooltip in page.overlay:
+                    page.overlay.remove(tooltip)
+                    page.update()
+            threading.Thread(target=hide_full_name_delayed, daemon=True).start()
+
+        def truncate_text(text, max_length=20):
+            if len(text) > max_length:
+                return text[:max_length] + "..."
+            return text
+
+        def show_tooltip_1(e):
+            show_tooltip(e, "Un grupo temporal se elimina automáticamente después de un período de tiempo determinado si no hay actividad. Ideal para proyectos de corta duración.")
+
+        def show_tooltip_2(e):
+            show_tooltip(e, "Los mensajes temporales se eliminan automáticamente después de un tiempo específico. Útil para conversaciones sensibles o privadas.")
+
+        def create_group(e):
+            group_code = str(random.randint(100000, 999999))
+            group_name = group_name_field.value if group_name_field.value else "Nombre del grupo"
+            group_description = description_field.value if description_field.value else ""
+            is_temporal = temporal_group_switch.value if temporal_group_switch else False
+            has_temporal_messages = temporal_messages_switch.value if temporal_messages_switch else False
+            user_email = page.session.get("user_email")
+            grupo_id = guardar_grupo(group_name, group_description, group_code, is_temporal, has_temporal_messages, user_email)
+            if grupo_id:
+                page.session.set("group_code", group_code)
+                page.session.set("group_name", group_name)
+                page.session.set("group_id", grupo_id)
+                go_to("chat_grupal")
+            else:
+                logger.error("Error al guardar el grupo en la base de datos")
+
+        def copy_code(e, code):
+            page.set_clipboard(code)
+            notification = ft.Container(
+                content=ft.Text("Se copió el código en el portapapeles",
+                               color=ft.Colors.WHITE,
+                               size=13,
+                               weight=ft.FontWeight.W_500),
+                bgcolor="#2A2A2A",
+                border=ft.border.all(1, "#B100FF"),
+                border_radius=100,
+                padding=ft.padding.symmetric(horizontal=20, vertical=10),
+                width=300,
+                height=40,
+                alignment=ft.alignment.center,
+                animate_opacity=ft.Animation(3000, ft.AnimationCurve.EASE_OUT)
+            )
+            notification_container = ft.Container(
+                content=notification,
+                alignment=ft.alignment.bottom_center,
+                padding=ft.padding.only(bottom=320)
+            )
+            page.overlay.append(notification_container)
+            page.update()
+            def hide_notification():
+                time.sleep(3)
+                if notification_container in page.overlay:
+                    page.overlay.remove(notification_container)
+                    page.update()
+            threading.Thread(target=hide_notification, daemon=True).start()
+
+        def create_group_name_display(group_name):
+            displayed_name = truncate_text(group_name, 20)
+            if len(group_name) > 20:
+                return ft.TextButton(
+                    text=displayed_name,
+                    style=ft.ButtonStyle(
+                        color=ft.Colors.WHITE,
+                        text_style=ft.TextStyle(size=16, weight=ft.FontWeight.W_500)
+                    ),
+                    on_click=lambda e: show_full_group_name(e, group_name)
+                )
+            else:
+                return ft.Text(displayed_name,
+                              color=ft.Colors.WHITE,
+                              size=16,
+                              weight=ft.FontWeight.W_500)
+
+        group_name_field = ft.TextField(
+            label="Nombre del grupo",
+            bgcolor="#1A1A1A",
+            border_color="#333333",
+            focused_border_color="#B100FF",
+            color=ft.Colors.WHITE,
+            label_style=ft.TextStyle(color=ft.Colors.GREY_400),
+            cursor_color="#B100FF",
+            max_length=30,
+            on_change=on_group_name_change,
+            border_radius=12,
+            content_padding=ft.padding.symmetric(horizontal=15, vertical=12)
+        )
+
+        description_field = ft.TextField(
+            hint_text="Añadir una descripción al grupo",
+            multiline=True,
+            max_lines=4,
+            max_length=600,
+            bgcolor="#1A1A1A",
+            border_color="#333333",
+            focused_border_color="#B100FF",
+            color=ft.Colors.WHITE,
+            hint_style=ft.TextStyle(color=ft.Colors.GREY_500),
+            cursor_color="#B100FF",
+            on_change=on_description_change,
+            border_radius=12,
+            content_padding=ft.padding.all(15)
+        )
+
+        appbar = ft.AppBar(
+            title=ft.Text("CREAR GRUPO", color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD),
+            bgcolor="#0F0F0F",
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_ROUNDED,
+                icon_color=ft.Colors.WHITE,
+                icon_size=24,
+                on_click=lambda e: go_back(e)
+            ),
+            center_title=True,
+            elevation=0
+        )
+
+        main_container = ft.Container(
+            content=ft.Column([
+                ft.Container(
+                    content=ft.Row([
+                        ft.IconButton(
+                            icon=ft.Icons.ARROW_BACK_ROUNDED,
+                            icon_color=ft.Colors.WHITE,
+                            icon_size=24,
+                            on_click=lambda e: go_back(e)
+                        ),
+                        ft.Text("CREAR GRUPO",
+                               color=ft.Colors.WHITE,
+                               size=18,
+                               weight=ft.FontWeight.BOLD,
+                               font_family="Roboto")
+                    ]),
+                    padding=ft.padding.all(20),
+                    bgcolor="#0F0F0F"
+                ),
+                ft.Container(
+                    content=ft.Column([
+                        ft.Container(
+                            content=ft.Row([
+                                ft.Container(
+                                    content=ft.Icon(ft.Icons.GROUPS_ROUNDED,
+                                                   color=ft.Colors.WHITE, size=40),
+                                    width=80,
+                                    height=80,
+                                    bgcolor="#B100FF",
+                                    border_radius=40,
+                                    alignment=ft.alignment.center,
+                                    shadow=ft.BoxShadow(
+                                        spread_radius=1,
+                                        blur_radius=20,
+                                        color="#B100FF50",
+                                        offset=ft.Offset(0, 8)
+                                    ),
+                                    animate=ft.Animation(500, ft.AnimationCurve.BOUNCE_OUT)
+                                ),
+                                ft.Container(
+                                    content=group_name_field,
+                                    expand=True,
+                                    margin=ft.margin.only(left=20)
+                                )
+                            ], alignment=ft.MainAxisAlignment.START),
+                            margin=ft.margin.only(bottom=30)
+                        ),
+                        ft.Container(
+                            content=ft.Column([
+                                ft.Text("Descripción",
+                                       color=ft.Colors.GREY_300,
+                                       size=14,
+                                       weight=ft.FontWeight.W_500),
+                                ft.Container(height=10),
+                                description_field,
+                                ft.Container(
+                                    content=char_counter,
+                                    alignment=ft.alignment.center_left,
+                                    margin=ft.margin.only(top=5)
+                                )
+                            ], spacing=0),
+                            bgcolor="#151515",
+                            border=ft.border.all(1, "#B100FF"),
+                            border_radius=16,
+                            padding=ft.padding.all(20),
+                            margin=ft.margin.only(bottom=25),
+                            shadow=ft.BoxShadow(
+                                spread_radius=1,
+                                blur_radius=15,
+                                color="#B100FF30",
+                                offset=ft.Offset(0, 4)
+                            )
+                        ),
+                        ft.Container(
+                            content=ft.Text("0/80 Personas en el grupo",
+                                           color=ft.Colors.GREY_400,
+                                           size=14,
+                                           weight=ft.FontWeight.W_500),
+                            margin=ft.margin.only(bottom=25)
+                        ),
+                        ft.Container(
+                            content=ft.Column([
+                                ft.Text("Configuración del grupo",
+                                       color=ft.Colors.GREY_300,
+                                       size=14,
+                                       weight=ft.FontWeight.BOLD),
+                                ft.Container(height=20),
+                                ft.Container(
+                                    content=ft.Row([
+                                        ft.Text("Grupo temporal",
+                                               color=ft.Colors.WHITE,
+                                               size=16,
+                                               weight=ft.FontWeight.W_500),
+                                        ft.Row([
+                                            ft.Container(
+                                                content=ft.IconButton(
+                                                    icon=ft.Icons.HELP_OUTLINE_ROUNDED,
+                                                    icon_color=ft.Colors.GREY_400,
+                                                    icon_size=20,
+                                                    on_click=show_tooltip_1,
+                                                    tooltip="Más información"
+                                                ),
+                                                width=40,
+                                                height=40,
+                                                border_radius=20
+                                            ),
+                                            temporal_group_switch := ft.Switch(
+                                                value=False,
+                                                active_color=ft.Colors.WHITE,
+                                                active_track_color="#B100FF",
+                                                inactive_track_color="#333333",
+                                                inactive_thumb_color=ft.Colors.GREY_600,
+                                                track_outline_color=ft.Colors.TRANSPARENT,
+                                                track_outline_width=0
+                                            )
+                                        ])
+                                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                                    padding=ft.padding.symmetric(vertical=8)
+                                ),
+                                ft.Container(
+                                    bgcolor="#2A2A2A",
+                                    height=1,
+                                    margin=ft.margin.symmetric(vertical=15)
+                                ),
+                                ft.Container(
+                                    content=ft.Row([
+                                        ft.Text("Mensajes temporales",
+                                               color=ft.Colors.WHITE,
+                                               size=16,
+                                               weight=ft.FontWeight.W_500),
+                                        ft.Row([
+                                            ft.Container(
+                                                content=ft.IconButton(
+                                                    icon=ft.Icons.HELP_OUTLINE_ROUNDED,
+                                                    icon_color=ft.Colors.GREY_400,
+                                                    icon_size=20,
+                                                    on_click=show_tooltip_2,
+                                                    tooltip="Más información"
+                                                ),
+                                                width=40,
+                                                height=40,
+                                                border_radius=20
+                                            ),
+                                            temporal_messages_switch := ft.Switch(
+                                                value=False,
+                                                active_color=ft.Colors.WHITE,
+                                                active_track_color="#B100FF",
+                                                inactive_track_color="#333333",
+                                                inactive_thumb_color=ft.Colors.GREY_600,
+                                                track_outline_color=ft.Colors.TRANSPARENT,
+                                                track_outline_width=0
+                                            )
+                                        ])
+                                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                                    padding=ft.padding.symmetric(vertical=8)
+                                )
+                            ], spacing=0),
+                            bgcolor="#151515",
+                            border=ft.border.all(1, "#B100FF"),
+                            border_radius=16,
+                            padding=ft.padding.all(25),
+                            shadow=ft.BoxShadow(
+                                spread_radius=1,
+                                blur_radius=15,
+                                color="#B100FF30",
+                                offset=ft.Offset(0, 4)
+                            )
+                        )
+                    ], spacing=0),
+                    padding=ft.padding.symmetric(horizontal=25, vertical=20),
+                    expand=True
+                ),
+                ft.Container(
+                    content=ft.Container(
+                        content=ft.Text("Crear grupo",
+                                       color=ft.Colors.WHITE,
+                                       size=16,
+                                       weight=ft.FontWeight.BOLD),
+                        bgcolor="#B100FF",
+                        border_radius=25,
+                        padding=ft.padding.symmetric(vertical=18, horizontal=40),
+                        alignment=ft.alignment.center,
+                        on_click=create_group,
+                        shadow=ft.BoxShadow(
+                            spread_radius=1,
+                            blur_radius=20,
+                            color="#B100FF50",
+                            offset=ft.Offset(0, 6)
+                        ),
+                        animate=ft.Animation(300, ft.AnimationCurve.EASE_OUT)
+                    ),
+                    padding=ft.padding.all(25),
+                    alignment=ft.alignment.center
+                )
+            ], spacing=0),
+            gradient=ft.LinearGradient(
+                begin=ft.alignment.top_center,
+                end=ft.alignment.bottom_center,
+                colors=["#0A0A0A", "#1A1A2E", "#16213E"]
+            ),
+            expand=True
+        )
+
+        page.on_click = hide_tooltip_on_click
+        return main_container, appbar
+
+    # ============================================================
+    # PÁGINA DE UNIRSE A GRUPO
+    # ============================================================
+    def page_unirse_grupo():
+        group_code_input = ft.TextField(
+            label="Código del Grupo",
+            autofocus=True,
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            filled=True,
+            fill_color=colors["card"],
+            border_radius=15,
+            max_length=6
+        )
+
+        def join_group(e):
+            entered_code = group_code_input.value
+            if not entered_code:
+                group_code_input.error_text = "Ingresa un código"
+                page.update()
+                return
+
+            grupo = obtener_grupo_por_codigo(entered_code)
+            if grupo:
+                page.session.set("group_id", grupo["id"])
+                page.session.set("group_name", grupo["nombre"])
+                page.session.set("group_code", entered_code)
+                go_to("chat_grupal")
+            else:
+                group_code_input.error_text = "Código incorrecto"
+                page.update()
+
+        appbar = ft.AppBar(
+            title=ft.Text("UNIRSE A GRUPO", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor="#0F0F0F",
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_ROUNDED,
+                icon_color=colors["white"],
+                icon_size=24,
+                on_click=lambda e: go_back(e)
+            ),
+            center_title=True,
+            elevation=0
+        )
+
+        main_container = ft.Container(
+            content=ft.Column([
+                ft.Container(
+                    content=ft.Row([
+                        ft.IconButton(
+                            icon=ft.Icons.ARROW_BACK_ROUNDED,
+                            icon_color=colors["white"],
+                            icon_size=24,
+                            on_click=lambda e: go_back(e)
+                        ),
+                        ft.Text("UNIRSE A GRUPO",
+                               color=colors["white"],
+                               size=18,
+                               weight=ft.FontWeight.BOLD,
+                               font_family="Roboto")
+                    ]),
+                    padding=ft.padding.all(20),
+                    bgcolor="#0F0F0F"
+                ),
+                ft.Container(
+                    content=ft.Column([
+                        ft.Container(
+                            content=ft.Row([
+                                ft.Container(
+                                    content=ft.Icon(ft.Icons.GROUPS_ROUNDED,
+                                                   color=colors["white"], size=40),
+                                    width=80,
+                                    height=80,
+                                    bgcolor=colors["purple"],
+                                    border_radius=40,
+                                    alignment=ft.alignment.center,
+                                    shadow=ft.BoxShadow(
+                                        spread_radius=1,
+                                        blur_radius=20,
+                                        color=f"{colors['purple']}50",
+                                        offset=ft.Offset(0, 8)
+                                    ),
+                                    animate=ft.Animation(500, ft.AnimationCurve.BOUNCE_OUT)
+                                ),
+                                ft.Container(
+                                    content=ft.Column([
+                                        ft.Text("Ingresa el código del grupo",
+                                               color=colors["gray_light"],
+                                               size=14,
+                                               weight=ft.FontWeight.W_500),
+                                        ft.Container(height=5),
+                                        group_code_input
+                                    ]),
+                                    margin=ft.margin.only(left=20)
+                                )
+                            ], alignment=ft.MainAxisAlignment.START),
+                            margin=ft.margin.only(bottom=30)
+                        ),
+                    ], spacing=0),
+                    padding=ft.padding.symmetric(horizontal=25, vertical=20),
+                    expand=True
+                ),
+                ft.Container(
+                    content=ft.Container(
+                        content=ft.Text("Unirse al grupo",
+                                       color=colors["white"],
+                                       size=16,
+                                       weight=ft.FontWeight.BOLD),
+                        bgcolor=colors["purple"],
+                        border_radius=25,
+                        padding=ft.padding.symmetric(vertical=18, horizontal=40),
+                        alignment=ft.alignment.center,
+                        on_click=join_group,
+                        shadow=ft.BoxShadow(
+                            spread_radius=1,
+                            blur_radius=20,
+                            color=f"{colors['purple']}50",
+                            offset=ft.Offset(0, 6)
+                        ),
+                        animate=ft.Animation(300, ft.AnimationCurve.EASE_OUT)
+                    ),
+                    padding=ft.padding.all(25),
+                    alignment=ft.alignment.center
+                )
+            ], spacing=0),
+            gradient=ft.LinearGradient(
+                begin=ft.alignment.top_center,
+                end=ft.alignment.bottom_center,
+                colors=["#0A0A0A", "#1A1A2E", "#16213E"]
+            ),
+            expand=True
+        )
+
+        return main_container, appbar
+
+    # ============================================================
+    # PÁGINA DE CHAT
+    # ============================================================
+    def page_chat():
+        appbar = ft.AppBar(
+            title=ft.Text("Chat", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            elevation=0,
+            center_title=True,
+            actions=[
+                ft.IconButton(
+                    icon=ft.Icons.ACCOUNT_CIRCLE,
+                    icon_color=colors["purple"],
+                    icon_size=28,
+                    tooltip="Mi Perfil",
+                    on_click=lambda e: go_to("perfil")
+                )
+            ]
+        )
+
+        def crear_card_chat(texto, icono, color_grad1, color_grad2, on_click_action):
+            card = ft.Container(
+                content=ft.Column([
+                    ft.Icon(
+                        icono,
+                        size=40,
+                        color=colors["white"]
+                    ),
+                    ft.Container(height=10),
+                    ft.Text(
+                        texto,
+                        color=colors["white"],
+                        size=16,
+                        text_align=ft.TextAlign.CENTER
+                    )
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                width=160,
+                height=160,
+                border_radius=20,
+                gradient=ft.LinearGradient(
+                    colors=[color_grad1, color_grad2],
+                    begin=ft.Alignment(-1, -1),
+                    end=ft.Alignment(1, 1)
+                ),
+                shadow=ft.BoxShadow(
+                    spread_radius=1,
+                    blur_radius=15,
+                    color=f"#33{color_grad1.replace('#', '')}",
+                    offset=ft.Offset(0, 8),
+                ),
+                animate_scale=ft.Animation(200, "easeOut"),
+                ink=True,
+                on_click=on_click_action
+            )
+            def on_hover(e):
+                if e.data == "true":
+                    card.scale = 1.05
+                else:
+                    card.scale = 1.0
+                page.update()
+            card.on_hover = on_hover
+            return card
+
+        content = ft.Container(
+            content=ft.Column([
+                ft.Container(height=50),
+                ft.Text(
+                    "¿Qué te gustaría hacer?",
+                    size=20,
+                    weight=ft.FontWeight.BOLD,
+                    color=colors["white"],
+                    text_align=ft.TextAlign.CENTER
+                ),
+                ft.Container(height=40),
+                ft.Row(
+                    [
+                        crear_card_chat(
+                            "CREAR\nGRUPO",
+                            ft.Icons.GROUP_ADD,
+                            colors["purple_light"],
+                            colors["purple_dark"],
+                            lambda e: go_to("crear_grupo")
+                        ),
+                        crear_card_chat(
+                            "UNIRME\nA GRUPO",
+                            ft.Icons.GROUP,
+                            colors["purple_dark"],
+                            colors["purple_light"],
+                            lambda e: go_to("unirse_grupo")
+                        )
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_EVENLY
+                )
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    # ============================================================
+    # PÁGINA DE CHAT GRUPAL
+    # ============================================================
+    def page_chat_grupal():
+        appbar = ft.AppBar(
+            title=ft.Text("Chat Grupal", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_IOS,
+                on_click=lambda e: go_to("chat"),
+                icon_color=colors["purple"],
+                icon_size=20
+            ),
+            center_title=True,
+            elevation=0,
+            actions=[
+                ft.IconButton(
+                    icon=ft.Icons.SETTINGS,
+                    icon_color=colors["purple"],
+                    tooltip="Configuración del grupo"
+                )
+            ]
+        )
+        group_code = page.session.get("group_code") or "123456"
+        group_name = page.session.get("group_name") or "Grupo Élix"
+        user_name_session = page.session.get("user_name") or None
+        avatar_url = "https://i.postimg.cc/Nj3rnnNV/elix-logo.png"
+        join_user_name = ft.TextField(
+            label="Ingresa tu nombre",
+            autofocus=True,
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            filled=True,
+            fill_color=colors["card"],
+            border_radius=15
+        )
+
+        def join_chat_click(e):
+            nonlocal user_name_session
+            if not join_user_name.value:
+                join_user_name.error_text = "¡El nombre no puede estar vacío!"
+                join_user_name.update()
+            else:
+                user_name_session = join_user_name.value
+                page.session.set("user_name", user_name_session)
+                welcome_dlg.open = False
+                page.pubsub.send_all(
+                    Message(
+                        user_name=user_name_session,
+                        text=f"{user_name_session} se ha unido al grupo.",
+                        message_type="login_message",
+                        avatar_url=avatar_url,
+                    )
+                )
+                page.update()
+
+        welcome_dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Unirse al Grupo", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            content=ft.Container(
+                content=ft.Column([
+                    ft.Text("Escribe tu nombre para unirte al chat grupal",
+                           color=colors["gray_light"], size=14),
+                    ft.Container(height=10),
+                    join_user_name
+                ], tight=True),
+                width=300,
+                height=120
+            ),
+            actions=[
+                crear_boton_gradiente(
+                    "Unirse",
+                    colors["purple_light"],
+                    colors["purple_dark"],
+                    width=150,
+                    height=40,
+                    on_click=join_chat_click
+                )
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+            open=not user_name_session
+        )
+
+        chat = ft.ListView(
+            expand=True,
+            auto_scroll=True,
+            spacing=5,
+            padding=ft.Padding(15, 10, 15, 10)
+        )
+
+        new_message = ft.TextField(
+            hint_text="Escribe un mensaje...",
+            expand=True,
+            border_radius=25,
+            bgcolor=colors["card"],
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            cursor_color=colors["purple"],
+            hint_style=ft.TextStyle(color=colors["gray_light"]),
+            content_padding=ft.Padding(20, 12, 20, 12),
+            multiline=True,
+            max_lines=3,
+            min_lines=1
+        )
+
+        def send_message_click(e):
+            if new_message.value.strip() and user_name_session:
+                page.pubsub.send_all(
+                    Message(
+                        user_name=user_name_session,
+                        text=new_message.value.strip(),
+                        message_type="chat_message",
+                        avatar_url=avatar_url,
+                    )
+                )
+                new_message.value = ""
+                page.update()
+
+        def on_message_key(e):
+            if e.key == "Enter" and not e.shift:
+                send_message_click(e)
+
+        new_message.on_submit = send_message_click
+        new_message.on_key_down = on_message_key
+
+        def pick_files_result(e: ft.FilePickerResultEvent):
+            if e.files and user_name_session:
+                file = e.files[0]
+                img_url = file.path
+                page.pubsub.send_all(
+                    Message(
+                        user_name=user_name_session,
+                        text="[Imagen]",
+                        message_type="image_message",
+                        avatar_url=avatar_url,
+                        image_url=img_url,
+                    )
+                )
+
+        file_picker = ft.FilePicker(on_result=pick_files_result)
+        page.overlay.append(file_picker)
+
+        def on_message(message: Message):
+            if message.message_type == "chat_message":
+                if message.user_name == user_name_session:
+                    m = mi_mensaje(message.user_name, message.text, message.time, message.avatar_url)
+                else:
+                    m = otro_mensaje(message.user_name, message.text, message.time, message.avatar_url)
+            elif message.message_type == "image_message":
+                if message.user_name == user_name_session:
+                    m = mi_mensaje(message.user_name, "", message.time, message.avatar_url, message.image_url)
+                else:
+                    m = otro_mensaje(message.user_name, "", message.time, message.avatar_url, message.image_url)
+            elif message.message_type == "login_message":
+                m = ft.Container(
+                    content=ft.Text(
+                        message.text,
+                        italic=True,
+                        color=colors["gray_light"],
+                        size=12,
+                        text_align=ft.TextAlign.CENTER
+                    ),
+                    alignment=ft.alignment.center,
+                    padding=ft.Padding(0, 5, 0, 5)
+                )
+            else:
+                return
+            chat.controls.append(m)
+            page.update()
+
+        page.pubsub.subscribe(on_message)
+
+        send_button = ft.Container(
+            content=ft.Icon(
+                ft.Icons.SEND_ROUNDED,
+                color=colors["white"],
+                size=20
+            ),
+            bgcolor=colors["purple"],
+            width=45,
+            height=45,
+            border_radius=22,
+            alignment=ft.alignment.center,
+            animate=ft.Animation(200, "easeOut"),
+            shadow=ft.BoxShadow(
+                spread_radius=1,
+                blur_radius=8,
+                color="#33B100FF",
+                offset=ft.Offset(0, 2),
+            ),
+            on_click=send_message_click,
+            ink=True
+        )
+
+        image_button = ft.Container(
+            content=ft.Icon(
+                ft.Icons.IMAGE,
+                color=colors["gray_light"],
+                size=20
+            ),
+            width=40,
+            height=40,
+            border_radius=20,
+            alignment=ft.alignment.center,
+            animate=ft.Animation(200, "easeOut"),
+            on_click=lambda _: file_picker.pick_files(
+                allow_multiple=False,
+                allowed_extensions=["png", "jpg", "jpeg", "gif"]
+            ),
+            ink=True
+        )
+
+        input_bar = ft.Container(
+            content=ft.Row(
+                controls=[
+                    image_button,
+                    new_message,
+                    send_button
+                ],
+                spacing=8,
+                alignment=ft.MainAxisAlignment.CENTER
+            ),
+            bgcolor=colors["card"],
+            padding=ft.Padding(15, 12, 15, 12),
+            border=ft.border.only(top=ft.BorderSide(1, colors["gray"]))
+        )
+
+        group_header = ft.Container(
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.CENTER,
+                controls=[
+                    ft.Icon(ft.Icons.GROUP, color=colors["purple"], size=16),
+                    ft.Text(group_name, color=colors["white"], size=14, weight=ft.FontWeight.BOLD),
+                    ft.Text(f"• Código: {group_code}", color=colors["green"], size=12)
+                ],
+                spacing=8
+            ),
+            bgcolor=colors["card"],
+            padding=ft.Padding(15, 8, 15, 8),
+            border=ft.border.only(bottom=ft.BorderSide(1, colors["gray"]))
+        )
+
+        if not user_name_session:
+            page.overlay.append(welcome_dlg)
+
+        content = ft.Container(
+            content=ft.Column(
+                controls=[
+                    group_header,
+                    chat,
+                    input_bar
+                ],
+                spacing=0,
+                expand=True
+            ),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True
+        )
+        return content, appbar
+
+    # ============================================================
+    # PÁGINAS RESTANTES (sin cambios)
+    # ============================================================
+    def page_inicio():
+        fondo_gradiente = crear_fondo_con_imagen()
+        logo = crear_logo_animado()
+        titulo = ft.Container(
+            content=ft.Text(
+                "Bienvenido a Élix",
+                size=24,
+                weight=ft.FontWeight.BOLD,
+                color=colors["white"],
+                text_align=ft.TextAlign.CENTER
+            ),
+            margin=ft.Margin(0, 0, 0, 10)
+        )
+        subtitulo = ft.Container(
+            content=ft.Text(
+                "Tu plataforma de comunicación",
+                size=14,
+                color=colors["purple_light"],
+                text_align=ft.TextAlign.CENTER
+            ),
+            margin=ft.Margin(0, 0, 0, 40)
+        )
+        boton_login = crear_boton_gradiente(
+            "Iniciar Sesión",
+            colors["purple_light"],
+            colors["purple_dark"],
+            on_click=lambda e: go_to("iniciar_sesion")
+        )
+        texto_registro = ft.Container(
+            content=ft.Text(
+                "¿No tienes una cuenta?",
+                color=colors["white"],
+                size=12,
+                text_align=ft.TextAlign.CENTER
+            ),
+            margin=ft.Margin(0, 20, 0, 10)
+        )
+        boton_registro = crear_boton_gradiente(
+            "Crear Cuenta",
+            colors["purple_dark"],
+            colors["purple_light"],
+            on_click=lambda e: go_to("crear_cuenta")
+        )
+        content = ft.Stack([
+            fondo_gradiente,
+            ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Container(height=80),
+                        logo,
+                        titulo,
+                        subtitulo,
+                        boton_login,
+                        texto_registro,
+                        boton_registro,
+                    ],
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER
+                ),
+                width=page.window_width,
+                height=page.window_height,
+                alignment=ft.alignment.center,
+                on_click=on_page_click
+            )
+        ], expand=True)
+        return content, None
+
+    def page_perfil():
+        appbar = ft.AppBar(
+            title=ft.Text("MI PERFIL", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_IOS,
+                on_click=lambda e: go_to("chat"),
+                icon_color=colors["purple"],
+                icon_size=20
+            ),
+            center_title=True,
+            elevation=0
+        )
+        user_email = page.session.get("user_email")
+        if not user_email:
+            go_to("iniciar_sesion")
+            return ft.Container(), appbar
+        perfil = obtener_perfil_por_correo(user_email)
+        if not perfil:
+            perfil = {
+                "nombre_usuario": "Usuario Élix",
+                "nombre_unico": "@usuario",
+                "descripcion": "Descripción del usuario de la plataforma Élix",
+                "foto_perfil": None,
+                "ultima_actualizacion": datetime.now().strftime("%d/%m/%Y %H:%M")
+            }
+        profile_image = ft.Container(
+            content=ft.Icon(
+                ft.Icons.ACCOUNT_CIRCLE,
+                color=colors["purple"],
+                size=80
+            ) if not perfil["foto_perfil"] else ft.Image(
+                src=perfil["foto_perfil"],
+                width=80,
+                height=80,
+                fit=ft.ImageFit.COVER,
+                border_radius=ft.border_radius.all(40)
+            ),
+            padding=ft.Padding(30, 20, 30, 20)
+        )
+        username_text = ft.Text(
+            perfil["nombre_usuario"],
+            size=20,
+            weight=ft.FontWeight.BOLD,
+            color=colors["white"],
+            text_align=ft.TextAlign.LEFT
+        )
+        nickname_text = ft.Text(
+            perfil["nombre_unico"],
+            size=14,
+            color=colors["gray_light"],
+            text_align=ft.TextAlign.LEFT
+        )
+        description_text = ft.Text(
+            perfil["descripcion"],
+            size=14,
+            color=colors["gray_light"],
+            text_align=ft.TextAlign.CENTER,
+            width=300
+        )
+        last_updated_text = ft.Text(
+            f"Última actualización: {perfil['ultima_actualizacion']}",
+            size=12,
+            color="#777777",
+            text_align=ft.TextAlign.CENTER
+        )
+        boton_editar = ft.IconButton(
+            icon=ft.Icons.EDIT,
+            icon_color=colors["gray_light"],
+            icon_size=20,
+            tooltip="Editar perfil",
+            on_click=lambda e: go_to("editar_perfil")
+        )
+        perfil_container = crear_container_flotante(
+            ft.Column([
+                ft.Row([
+                    profile_image,
+                    ft.Column([
+                        ft.Row([
+                            username_text,
+                            boton_editar
+                        ], alignment=ft.MainAxisAlignment.START, spacing=5),
+                        ft.Container(content=nickname_text, padding=ft.Padding(0, 5, 0, 0)),
+                    ], spacing=0, alignment=ft.MainAxisAlignment.START, horizontal_alignment=ft.CrossAxisAlignment.START)
+                ], alignment=ft.MainAxisAlignment.START),
+                ft.Divider(color=colors["gray"], height=20),
+                ft.Container(
+                    content=ft.Column([
+                        description_text,
+                        ft.Container(height=10),
+                        last_updated_text
+                    ], alignment=ft.MainAxisAlignment.CENTER, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    padding=ft.Padding(0, 20, 0, 20)
+                )
+            ], spacing=0)
+        )
+        content = ft.Container(
+            content=ft.Column([
+                perfil_container
+            ],
+            alignment=ft.MainAxisAlignment.START,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            scroll=ft.ScrollMode.AUTO),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    def page_editar_perfil():
+        user_email = page.session.get("user_email") or None
+        if not user_email:
+            go_to("iniciar_sesion")
+            return ft.Container(), None
+        perfil = obtener_perfil_por_correo(user_email)
+        if not perfil:
+            perfil = {
+                "id": 0,
+                "nombre_usuario": "Usuario Élix",
+                "nombre_unico": "@usuario",
+                "descripcion": "",
+                "foto_perfil": None
+            }
+        error_text = ft.Text("", color=colors["red"], size=12, text_align=ft.TextAlign.CENTER)
+        success_text = ft.Text("", color=colors["green"], size=12, text_align=ft.TextAlign.CENTER)
+        char_count = ft.Text(
+            f"{len(perfil['descripcion'] or '')}/200",
+            size=12,
+            color=colors["gray_light"],
+            text_align=ft.TextAlign.RIGHT
+        )
+        confirm_dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("¿Deseas guardar los cambios?", color=colors["white"]),
+            bgcolor=colors["card"],
+            content=ft.Row([
+                ft.ElevatedButton(
+                    "No, descartar",
+                    bgcolor=colors["red"],
+                    color=colors["white"],
+                    on_click=lambda e: discard_changes()
+                ),
+                ft.ElevatedButton(
+                    "Sí, guardar",
+                    bgcolor=colors["green"],
+                    color=colors["white"],
+                    on_click=lambda e: save_and_go_back()
+                )
+            ], alignment=ft.MainAxisAlignment.END),
+            open=False
+        )
+        page.overlay.append(confirm_dialog)
+        appbar = ft.AppBar(
+            title=ft.Text("EDITAR PERFIL", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_IOS,
+                on_click=lambda e: go_back_with_confirmation(),
+                icon_color=colors["purple"],
+                icon_size=20
+            ),
+            center_title=True,
+            elevation=0
+        )
+        username_field = ft.TextField(
+            label="Nombre de Usuario",
+            value=perfil["nombre_usuario"],
+            max_length=30,
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            filled=True,
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        nickname_field = ft.TextField(
+            label="Nickname",
+            value=perfil["nombre_unico"][1:] if perfil["nombre_unico"].startswith("@") else perfil["nombre_unico"],
+            max_length=20,
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            filled=True,
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        description_field = ft.TextField(
+            label="Descripción",
+            value=perfil["descripcion"] or "",
+            max_length=200,
+            multiline=True,
+            min_lines=3,
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            filled=True,
+            fill_color=colors["card"],
+            border_radius=15,
+            on_change=lambda e: update_char_count(e)
+        )
+        def pick_files_result(e: ft.FilePickerResultEvent):
+            if e.files:
+                for f in e.files:
+                    logger.info(f"Archivo seleccionado: {f.name}")
+                    foto_perfil_path = f"/perfiles/{f.name}"
+                    actualizar_perfil(perfil["id"], foto_perfil=foto_perfil_path)
+                    success_text.value = "Foto de perfil actualizada ✓"
+                    page.update()
+        pick_files_dialog = ft.FilePicker(on_result=pick_files_result)
+        page.overlay.extend([pick_files_dialog])
+        def update_char_count(e):
+            char_count.value = f"{len(e.control.value)}/200"
+            page.update()
+        def has_changes():
+            return (
+                username_field.value != perfil["nombre_usuario"] or
+                nickname_field.value != (perfil["nombre_unico"][1:] if perfil["nombre_unico"].startswith("@") else perfil["nombre_unico"]) or
+                description_field.value != perfil["descripcion"]
+            )
+        def show_message(message, is_error=False):
+            if is_error:
+                error_text.value = message + " ✕"
+                success_text.value = ""
+            else:
+                success_text.value = message + " ✓"
+                error_text.value = ""
+            page.update()
+        def save_changes():
+            if len(nickname_field.value) < 6:
+                show_message("El Nickname debe tener al menos 6 caracteres", True)
+                return
+            conexion = crear_conexion()
+            if not conexion:
+                show_message("Error al conectar a la base de datos", True)
+                return
+            try:
+                cursor = conexion.cursor()
+                cursor.execute(
+                    "UPDATE usuarios SET nombre_usuario=%s, nombre_unico=%s WHERE correo=%s",
+                    (username_field.value, f"@{nickname_field.value}", user_email)
+                )
+                actualizar_perfil(perfil["id"], descripcion=description_field.value)
+                conexion.commit()
+                show_message("Perfil actualizado correctamente")
+                threading.Timer(1, lambda: go_to("perfil")).start()
+            except Error as e:
+                logger.error(f"Error al guardar cambios: {e}")
+                show_message("Error al guardar cambios", True)
+            finally:
+                cursor.close()
+                conexion.close()
+        def discard_changes():
+            confirm_dialog.open = False
+            page.update()
+            go_to("perfil")
+        def save_and_go_back():
+            confirm_dialog.open = False
+            page.update()
+            save_changes()
+        def go_back_with_confirmation():
+            if has_changes():
+                confirm_dialog.open = True
+                page.update()
+            else:
+                go_to("perfil")
+        profile_image_edit = ft.Container(
+            content=ft.Icon(
+                ft.Icons.ACCOUNT_CIRCLE,
+                color=colors["purple"],
+                size=100
+            ) if not perfil["foto_perfil"] else ft.Image(
+                src=perfil["foto_perfil"],
+                width=100,
+                height=100,
+                fit=ft.ImageFit.COVER,
+                border_radius=ft.border_radius.all(50)
+            ),
+            padding=ft.Padding(0, 20, 0, 20)
+        )
+        save_button = crear_boton_gradiente(
+            "Guardar Cambios",
+            colors["purple_light"],
+            colors["purple_dark"],
+            on_click=lambda e: save_changes(),
+            width=250
+        )
+        select_photo_button = ft.ElevatedButton(
+            "Seleccionar Foto",
+            icon=ft.Icons.UPLOAD_FILE,
+            on_click=lambda _: pick_files_dialog.pick_files(
+                allow_multiple=False,
+                allowed_extensions=["png", "jpg", "jpeg"]
+            )
+        )
+        nickname_tooltip = crear_tooltip_personalizado(
+            "El Nickname es único y otros usuarios lo usarán para encontrarte"
+        )
+        help_icon = ft.IconButton(
+            icon=ft.Icons.HELP_OUTLINE,
+            icon_size=20,
+            icon_color=colors["gray_light"],
+            on_click=lambda e: show_tooltip(nickname_tooltip)
+        )
+        edit_form = crear_container_flotante(
+            ft.Column([
+                profile_image_edit,
+                select_photo_button,
+                ft.Text("Debe ser PNG, JPG o JPEG", color=colors["gray_light"], size=12),
+                ft.Container(height=20),
+                username_field,
+                ft.Container(height=10),
+                ft.Column([
+                    ft.Row([
+                        ft.Container(content=nickname_field, width=220),
+                        help_icon
+                    ], alignment=ft.MainAxisAlignment.CENTER),
+                    nickname_tooltip
+                ]),
+                ft.Container(height=10),
+                ft.Column([
+                    description_field,
+                    ft.Row([char_count], alignment=ft.MainAxisAlignment.END)
+                ]),
+                ft.Container(height=20),
+                error_text,
+                success_text,
+                ft.Container(height=20),
+                save_button
+            ], alignment=ft.MainAxisAlignment.CENTER, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+        )
+        content = ft.Container(
+            content=ft.Column([
+                edit_form
+            ],
+            alignment=ft.MainAxisAlignment.START,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            scroll=ft.ScrollMode.AUTO),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    def page_iniciar_sesion():
+        appbar = ft.AppBar(
+            title=ft.Text("Iniciar Sesión", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_IOS,
+                on_click=go_back,
+                icon_color=colors["purple"],
+                icon_size=20
+            ),
+            center_title=True,
+            elevation=0
+        )
+        logo = crear_logo_animado()
+        correo_container = crear_campo_input("Correo Electrónico")
+        correo_input = correo_container.content
+        contraseña_container = crear_campo_input("Contraseña", password=True)
+        contraseña_input = contraseña_container.content
+        error_text = ft.Text("", color=colors["red"], size=12, text_align=ft.TextAlign.CENTER)
+        success_text = ft.Text("", color=colors["green"], size=12, text_align=ft.TextAlign.CENTER)
+        def iniciar(e):
+            if not correo_valido(correo_input.value):
+                error_text.value = "Correo inválido ✕"
+                success_text.value = ""
+                page.update()
+                return
+            if admin_existe(correo_input.value, contraseña_input.value):
+                page.session.set("user_email", correo_input.value)
+                success_text.value = "¡Bienvenido Admin! ✓"
+                error_text.value = ""
+                page.update()
+                threading.Timer(0.5, lambda: go_to("admin")).start()
+                return
+            conexion = crear_conexion()
+            if conexion:
+                try:
+                    cursor = conexion.cursor()
+                    cursor.execute(
+                        "SELECT correo, contraseña FROM usuarios WHERE correo=%s",
+                        (correo_input.value,)
+                    )
+                    result = cursor.fetchone()
+                    if result:
+                        correo_db, contraseña_db = result
+                        if contraseña_input.value == contraseña_db:
+                            page.session.set("user_email", correo_input.value)
+                            success_text.value = "¡Inicio exitoso! ✓"
+                            error_text.value = ""
+                            page.update()
+                            threading.Timer(0.5, lambda: go_to("chat")).start()
+                        else:
+                            error_text.value = "Correo o contraseña incorrectos ✕"
+                            success_text.value = ""
+                    else:
+                        error_text.value = "Correo o contraseña incorrectos ✕"
+                        success_text.value = ""
+                    page.update()
+                finally:
+                    cursor.close()
+                    conexion.close()
+        boton_iniciar = crear_boton_gradiente(
+            "Iniciar Sesión",
+            colors["purple_light"],
+            colors["purple_dark"],
+            on_click=iniciar
+        )
+        link_recuperar = ft.Container(
+            content=ft.Text(
+                "Recuperar contraseña",
+                color=colors["purple_light"],
+                size=12
+            ),
+            on_click=lambda e: go_to("recuperar_contraseña"),
+            margin=ft.Margin(0, 15, 0, 0),
+            ink=True
+        )
+        formulario = crear_container_flotante(
+            ft.Column([
+                logo,
+                correo_container,
+                contraseña_container,
+                ft.Container(height=10),
+                error_text,
+                success_text,
+                ft.Container(height=20),
+                boton_iniciar,
+                link_recuperar
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+        )
+        content = ft.Container(
+            content=ft.Column([
+                formulario
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            scroll=ft.ScrollMode.AUTO),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    def page_crear_cuenta():
+        appbar = ft.AppBar(
+            title=ft.Text("Crear Cuenta", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_IOS,
+                on_click=go_back,
+                icon_color=colors["purple"],
+                icon_size=20
+            ),
+            center_title=True,
+            elevation=0
+        )
+        logo = crear_logo_animado()
+        correo_container = crear_campo_input("Correo Electrónico")
+        correo_input = correo_container.content
+        nombre_usuario_container = crear_campo_input("Nombre de Usuario")
+        nombre_usuario_input = nombre_usuario_container.content
+        nombre_unico_container = crear_campo_input("Nombre Único (6-20 caracteres)")
+        nombre_unico_input = nombre_unico_container.content
+        dias = [str(i) for i in range(1, 32)]
+        meses = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+                "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
+        años = [str(i) for i in range(1800, 2013)]
+        dia_dropdown = ft.Dropdown(
+            label="Día",
+            width=80,
+            options=[ft.dropdown.Option(dia) for dia in dias],
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        mes_dropdown = ft.Dropdown(
+            label="Mes",
+            width=120,
+            options=[ft.dropdown.Option(text=mes, key=str(i+1)) for i, mes in enumerate(meses)],
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        año_dropdown = ft.Dropdown(
+            label="Año",
+            width=80,
+            options=[ft.dropdown.Option(año) for año in reversed(años)],
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        fecha_container = ft.Container(
+            content=ft.Row([
+                dia_dropdown,
+                mes_dropdown,
+                año_dropdown
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=10),
+            margin=ft.Margin(0, 5, 0, 5)
+        )
+        error_text = ft.Text("", color=colors["red"], size=12, text_align=ft.TextAlign.CENTER)
+        nickname_tooltip = crear_tooltip_personalizado(
+            "El Nickname debe tener entre 6 y 20 caracteres. Será único e irrepetible."
+        )
+        help_icon = ft.IconButton(
+            icon=ft.Icons.HELP_OUTLINE,
+            icon_size=20,
+            icon_color=colors["gray_light"],
+            on_click=lambda e: show_tooltip(nickname_tooltip)
+        )
+        def siguiente(e):
+            if not correo_valido(correo_input.value):
+                error_text.value = "Correo inválido ✕"
+                page.update()
+                return
+            if len(nombre_unico_input.value) < 6 or len(nombre_unico_input.value) > 20:
+                error_text.value = "El Nickname debe tener entre 6 y 20 caracteres ✕"
+                page.update()
+                return
+            if not dia_dropdown.value or not mes_dropdown.value or not año_dropdown.value:
+                error_text.value = "Selecciona una fecha válida ✕"
+                page.update()
+                return
+            fecha_form = fecha_valida_dropdowns(dia_dropdown.value, mes_dropdown.value, año_dropdown.value)
+            if not fecha_form:
+                error_text.value = "Fecha inválida ✕"
+                page.update()
+                return
+            page.session.set("temp_user_data", {
+                "correo": correo_input.value,
+                "nombre_usuario": nombre_usuario_input.value,
+                "nombre_unico": nombre_unico_input.value,
+                "fecha_nacimiento": fecha_form
+            })
+            go_to("contraseña")
+        boton_siguiente = crear_boton_gradiente(
+            "Siguiente",
+            colors["purple_dark"],
+            colors["purple_light"],
+            on_click=siguiente
+        )
+        formulario = crear_container_flotante(
+            ft.Column([
+                logo,
+                correo_container,
+                nombre_usuario_container,
+                ft.Column([
+                    ft.Row([
+                        ft.Container(content=nombre_unico_container, width=220),
+                        help_icon
+                    ], alignment=ft.MainAxisAlignment.CENTER),
+                    nickname_tooltip
+                ]),
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("Fecha de Nacimiento", color=colors["white"], size=14, weight=ft.FontWeight.BOLD),
+                        fecha_container
+                    ], spacing=5),
+                    margin=ft.Margin(0, 10, 0, 10)
+                ),
+                ft.Container(height=10),
+                error_text,
+                ft.Container(height=20),
+                boton_siguiente
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+        )
+        content = ft.Container(
+            content=ft.Column([
+                formulario
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            scroll=ft.ScrollMode.AUTO),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    def page_contraseña():
+        appbar = ft.AppBar(
+            title=ft.Text("Contraseña", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_IOS,
+                on_click=go_back,
+                icon_color=colors["purple"],
+                icon_size=20
+            ),
+            center_title=True,
+            elevation=0
+        )
+        contraseña_container = crear_campo_input("Contraseña", password=True)
+        contraseña_input = contraseña_container.content
+        confirmar_container = crear_campo_input("Confirmar Contraseña", password=True)
+        confirmar_input = confirmar_container.content
+        error_text = ft.Text("", color=colors["red"], size=12, text_align=ft.TextAlign.CENTER)
+        success_text = ft.Text("", color=colors["green"], size=12, text_align=ft.TextAlign.CENTER)
+        def guardar(e):
+            datos = page.session.get("temp_user_data")
+            errores = []
+            if contraseña_input.value != confirmar_input.value:
+                errores.append("Las contraseñas no coinciden")
+            if len(contraseña_input.value) < 6:
+                errores.append("La contraseña debe tener 6+ caracteres")
+            if not any(c.isdigit() for c in contraseña_input.value):
+                errores.append("Debe contener un número")
+            if not any(c.isupper() for c in contraseña_input.value):
+                errores.append("Debe contener mayúscula")
+            if datos and usuario_existe(datos.get("correo", ""), datos.get("nombre_unico", "")):
+                errores.append("Usuario ya registrado")
+            if errores:
+                error_text.value = "\n".join(errores) + " ✕"
+                success_text.value = ""
+                page.update()
+                return
+            ok = guardar_usuario(
+                datos.get("correo", ""),
+                datos.get("nombre_usuario", ""),
+                datos.get("nombre_unico", ""),
+                datos.get("fecha_nacimiento", ""),
+                contraseña_input.value
+            )
+            if ok:
+                success_text.value = "Cuenta creada ✓"
+                error_text.value = ""
+                threading.Timer(1, lambda: go_to("iniciar_sesion")).start()
+            else:
+                error_text.value = "Error al guardar ✕"
+                success_text.value = ""
+            page.update()
+        boton_guardar = crear_boton_gradiente(
+            "Guardar",
+            colors["purple_light"],
+            colors["purple_dark"],
+            on_click=guardar
+        )
+        requisitos = ft.Container(
+            content=ft.Column([
+                ft.Text("Requisitos de contraseña:", color=colors["white"], size=12, weight=ft.FontWeight.BOLD),
+                ft.Text("• Mínimo 6 caracteres", color=colors["gray_light"], size=10),
+                ft.Text("• Al menos un número", color=colors["gray_light"], size=10),
+                ft.Text("• Al menos una mayúscula", color=colors["gray_light"], size=10),
+            ]),
+            padding=15,
+            margin=ft.Margin(0, 10, 0, 10),
+            border_radius=10,
+            bgcolor=colors["card"],
+            border=ft.border.all(1, colors["gray"])
+        )
+        formulario = crear_container_flotante(
+            ft.Column([
+                ft.Text(
+                    "Configura tu contraseña",
+                    size=18,
+                    weight=ft.FontWeight.BOLD,
+                    color=colors["white"],
+                    text_align=ft.TextAlign.CENTER
+                ),
+                ft.Container(height=20),
+                contraseña_container,
+                confirmar_container,
+                requisitos,
+                error_text,
+                success_text,
+                ft.Container(height=20),
+                boton_guardar
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+        )
+        content = ft.Container(
+            content=ft.Column([
+                formulario
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            scroll=ft.ScrollMode.AUTO),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    def page_recuperar_contraseña():
+        appbar = ft.AppBar(
+            title=ft.Text("Recuperar Contraseña", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            leading=ft.IconButton(
+                icon=ft.Icons.ARROW_BACK_IOS,
+                on_click=go_back,
+                icon_color=colors["purple"],
+                icon_size=20
+            ),
+            center_title=True,
+            elevation=0
+        )
+        correo_container = crear_campo_input("Correo Electrónico")
+        correo_input = correo_container.content
+        nueva_container = crear_campo_input("Nueva Contraseña", password=True)
+        nueva_input = nueva_container.content
+        confirmar_container = crear_campo_input("Confirmar Nueva Contraseña", password=True)
+        confirmar_input = confirmar_container.content
+        error_text = ft.Text("", color=colors["red"], size=12, text_align=ft.TextAlign.CENTER)
+        success_text = ft.Text("", color=colors["green"], size=12, text_align=ft.TextAlign.CENTER)
+        def recuperar(e):
+            if not correo_valido(correo_input.value):
+                error_text.value = "Correo inválido ✕"
+                success_text.value = ""
+                page.update()
+                return
+            if nueva_input.value != confirmar_input.value:
+                error_text.value = "Las contraseñas no coinciden ✕"
+                success_text.value = ""
+                page.update()
+                return
+            if len(nueva_input.value) < 6:
+                error_text.value = "La contraseña debe tener al menos 6 caracteres ✕"
+                success_text.value = ""
+                page.update()
+                return
+            if not any(c.isdigit() for c in nueva_input.value):
+                error_text.value = "Debe contener al menos un número ✕"
+                success_text.value = ""
+                page.update()
+                return
+            if not any(c.isupper() for c in nueva_input.value):
+                error_text.value = "Debe contener al menos una mayúscula ✕"
+                success_text.value = ""
+                page.update()
+                return
+            ok = actualizar_contraseña(correo_input.value, nueva_input.value)
+            if ok:
+                success_text.value = "Contraseña cambiada ✓"
+                error_text.value = ""
+                threading.Timer(1, lambda: go_to("iniciar_sesion")).start()
+            else:
+                error_text.value = "Correo no encontrado ✕"
+                success_text.value = ""
+            page.update()
+        boton_cambiar = crear_boton_gradiente(
+            "Cambiar Contraseña",
+            colors["red"],
+            colors["purple_light"],
+            on_click=recuperar
+        )
+        formulario = crear_container_flotante(
+            ft.Column([
+                ft.Icon(
+                    ft.Icons.LOCK_RESET,
+                    size=60,
+                    color=colors["purple"]
+                ),
+                ft.Container(height=10),
+                ft.Text(
+                    "Recuperar Contraseña",
+                    size=18,
+                    weight=ft.FontWeight.BOLD,
+                    color=colors["white"],
+                    text_align=ft.TextAlign.CENTER
+                ),
+                ft.Container(height=20),
+                correo_container,
+                nueva_container,
+                confirmar_container,
+                ft.Container(height=10),
+                error_text,
+                success_text,
+                ft.Container(height=20),
+                boton_cambiar
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+        )
+        content = ft.Container(
+            content=ft.Column([
+                formulario
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            scroll=ft.ScrollMode.AUTO),
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    def page_admin():
+        appbar = ft.AppBar(
+            title=ft.Text("Panel de Administración", color=colors["white"], weight=ft.FontWeight.BOLD),
+            bgcolor=colors["card"],
+            actions=[
+                ft.IconButton(
+                    icon=ft.Icons.CHAT_ROUNDED,
+                    on_click=lambda e: go_to("chat"),
+                    icon_color=colors["purple"],
+                    tooltip="Ir al Chat"
+                )
+            ],
+            elevation=0
+        )
+        correo_container = crear_campo_input("Correo")
+        correo_input = correo_container.content
+        nombre_usuario_container = crear_campo_input("Nombre Usuario")
+        nombre_usuario_input = nombre_usuario_container.content
+        nombre_unico_container = crear_campo_input("Nombre Único")
+        nombre_unico_input = nombre_unico_container.content
+        dias = [str(i) for i in range(1, 32)]
+        meses = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+                "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
+        años = [str(i) for i in range(1800, 2013)]
+        dia_dropdown_admin = ft.Dropdown(
+            label="Día",
+            width=70,
+            options=[ft.dropdown.Option(dia) for dia in dias],
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        mes_dropdown_admin = ft.Dropdown(
+            label="Mes",
+            width=100,
+            options=[ft.dropdown.Option(text=mes, key=str(i+1)) for i, mes in enumerate(meses)],
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        año_dropdown_admin = ft.Dropdown(
+            label="Año",
+            width=70,
+            options=[ft.dropdown.Option(año) for año in reversed(años)],
+            color=colors["white"],
+            border_color=colors["purple"],
+            focused_border_color=colors["purple_light"],
+            label_style=ft.TextStyle(color=colors["gray_light"]),
+            fill_color=colors["card"],
+            border_radius=15
+        )
+        fecha_admin_container = ft.Container(
+            content=ft.Row([
+                dia_dropdown_admin,
+                mes_dropdown_admin,
+                año_dropdown_admin
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=5),
+            margin=ft.Margin(0, 5, 0, 5)
+        )
+        contraseña_container = crear_campo_input("Contraseña", password=True)
+        contraseña_input = contraseña_container.content
+        error_text = ft.Text("", color=colors["red"], size=12)
+        success_text = ft.Text("", color=colors["green"], size=12)
+        def alta(e):
+            if not correo_valido(correo_input.value):
+                error_text.value = "Correo inválido ✕"
+                success_text.value = ""
+                page.update()
+                return
+            if not dia_dropdown_admin.value or not mes_dropdown_admin.value or not año_dropdown_admin.value:
+                error_text.value = "Selecciona una fecha válida ✕"
+                success_text.value = ""
+                page.update()
+                return
+            fecha_form = fecha_valida_dropdowns(dia_dropdown_admin.value, mes_dropdown_admin.value, año_dropdown_admin.value)
+            if not fecha_form:
+                error_text.value = "Fecha inválida ✕"
+                success_text.value = ""
+                page.update()
+                return
+            if usuario_existe(correo_input.value, nombre_unico_input.value):
+                error_text.value = "Usuario ya existe ✕"
+                success_text.value = ""
+                page.update()
+                return
+            ok = guardar_usuario(
+                correo_input.value,
+                nombre_usuario_input.value,
+                nombre_unico_input.value,
+                fecha_form,
+                contraseña_input.value
+            )
+            if ok:
+                success_text.value = "Usuario creado ✓"
+                error_text.value = ""
+                correo_input.value = ""
+                nombre_usuario_input.value = ""
+                nombre_unico_input.value = ""
+                dia_dropdown_admin.value = None
+                mes_dropdown_admin.value = None
+                año_dropdown_admin.value = None
+                contraseña_input.value = ""
+                cargar_usuarios()
+            else:
+                error_text.value = "Error al crear ✕"
+                success_text.value = ""
+            page.update()
+        correo_baja_container = crear_campo_input("Correo usuario a eliminar")
+        correo_baja_input = correo_baja_container.content
+        resultado_baja = ft.Column([])
+        def baja(e):
+            ok = eliminar_usuario(correo_baja_input.value)
+            if ok:
+                resultado_baja.controls = [
+                    ft.Container(
+                        content=ft.Text(f"Usuario {correo_baja_input.value} eliminado ✓", color=colors["green"]),
+                        padding=10,
+                        border_radius=10,
+                        bgcolor=colors["card"]
+                    )
+                ]
+                cargar_usuarios()
+            else:
+                resultado_baja.controls = [
+                    ft.Container(
+                        content=ft.Text("No se encontró usuario ✕", color=colors["red"]),
+                        padding=10,
+                        border_radius=10,
+                        bgcolor=colors["card"]
+                    )
+                ]
+            page.update()
+        usuarios_list = ft.Column([], scroll=ft.ScrollMode.AUTO, height=400)
+        def cargar_usuarios(e=None):
+            conexion = crear_conexion()
+            if conexion:
+                try:
+                    cursor = conexion.cursor()
+                    cursor.execute(
+                        "SELECT id, nombre_usuario, nombre_unico, correo, fecha_nacimiento, contraseña, fecha_creacion FROM usuarios"
+                    )
+                    res = cursor.fetchall()
+                    usuarios_list.controls = []
+                    if res:
+                        header = ft.Container(
+                            content=ft.Row([
+                                ft.Text("ID", width=40, weight=ft.FontWeight.BOLD, color=colors["purple"]),
+                                ft.Text("Usuario", width=100, weight=ft.FontWeight.BOLD, color=colors["purple"]),
+                                ft.Text("Único", width=100, weight=ft.FontWeight.BOLD, color=colors["purple"]),
+                                ft.Text("Correo", width=150, weight=ft.FontWeight.BOLD, color=colors["purple"]),
+                                ft.Text("F.Nac", width=80, weight=ft.FontWeight.BOLD, color=colors["purple"]),
+                            ]),
+                            padding=10,
+                            bgcolor=colors["card"],
+                            border_radius=10,
+                            margin=ft.Margin(0, 0, 0, 5)
+                        )
+                        usuarios_list.controls.append(header)
+                        for i, u in enumerate(res):
+                            id_, nom, nomu, correo, fecha, passw, creacion = u
+                            user_card = ft.Container(
+                                content=ft.Row([
+                                    ft.Text(str(id_), width=40, color=colors["white"], size=12),
+                                    ft.Text(nom or "N/A", width=100, color=colors["white"], size=12),
+                                    ft.Text(nomu or "N/A", width=100, color=colors["white"], size=12),
+                                    ft.Text(correo or "N/A", width=150, color=colors["white"], size=12),
+                                    ft.Text(str(fecha) if fecha else "N/A", width=80, color=colors["white"], size=12),
+                                ]),
+                                padding=10,
+                                bgcolor=colors["gray"] if i % 2 == 0 else colors["card"],
+                                border_radius=8,
+                                margin=ft.Margin(0, 0, 0, 2)
+                            )
+                            usuarios_list.controls.append(user_card)
+                    else:
+                        usuarios_list.controls = [
+                            ft.Container(
+                                content=ft.Text("No hay usuarios registrados", color=colors["red"]),
+                                padding=20,
+                                alignment=ft.alignment.center
+                            )
+                        ]
+                    page.update()
+                finally:
+                    cursor.close()
+                    conexion.close()
+        cargar_usuarios()
+        tab_alta = ft.Tab(
+            text="Alta Usuario",
+            icon=ft.Icons.PERSON_ADD,
+            content=ft.Container(
+                content=ft.Column([
+                    correo_container,
+                    nombre_usuario_container,
+                    nombre_unico_container,
+                    ft.Container(
+                        content=ft.Column([
+                            ft.Text("Fecha de Nacimiento", color=colors["white"], size=14, weight=ft.FontWeight.BOLD),
+                            fecha_admin_container
+                        ], spacing=5),
+                        margin=ft.Margin(0, 10, 0, 10)
+                    ),
+                    contraseña_container,
+                    ft.Container(height=10),
+                    error_text,
+                    success_text,
+                    ft.Container(height=10),
+                    crear_boton_gradiente("Crear Usuario", colors["green"], colors["purple_light"], on_click=alta, width=250)
+                ]),
+                padding=20
+            )
+        )
+        tab_baja = ft.Tab(
+            text="Eliminar Usuario",
+            icon=ft.Icons.PERSON_REMOVE,
+            content=ft.Container(
+                content=ft.Column([
+                    correo_baja_container,
+                    ft.Container(height=20),
+                    crear_boton_gradiente("Eliminar Usuario", colors["red"], "#FF6B6B", on_click=baja, width=250),
+                    ft.Container(height=20),
+                    resultado_baja
+                ]),
+                padding=20
+            )
+        )
+        tab_usuarios = ft.Tab(
+            text="Lista Usuarios",
+            icon=ft.Icons.PEOPLE,
+            content=ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        crear_boton_gradiente("Actualizar Lista", colors["purple_dark"], colors["purple_light"], on_click=cargar_usuarios, width=200, height=40),
+                    ], alignment=ft.MainAxisAlignment.CENTER),
+                    ft.Container(height=10),
+                    usuarios_list
+                ]),
+                padding=20
+            )
+        )
+        tabs = ft.Tabs(
+            tabs=[tab_alta, tab_baja, tab_usuarios],
+            selected_index=0,
+            animation_duration=300,
+            tab_alignment=ft.TabAlignment.FILL,
+            label_color=colors["white"],
+            unselected_label_color=colors["gray_light"],
+            indicator_color=colors["purple"],
+        )
+        content = ft.Container(
+            content=tabs,
+            gradient=ft.LinearGradient(
+                colors=["#0D0D0D", "#1A0A2E"],
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1)
+            ),
+            expand=True,
+            on_click=on_page_click
+        )
+        return content, appbar
+
+    # ============================================================
+    # DICTIONARY DE PÁGINAS
+    pages = {
+        "inicio": page_inicio,
+        "iniciar_sesion": page_iniciar_sesion,
+        "crear_cuenta": page_crear_cuenta,
+        "contraseña": page_contraseña,
+        "recuperar_contraseña": page_recuperar_contraseña,
+        "admin": page_admin,
+        "chat": page_chat,
+        "crear_grupo": page_crear_grupo,
+        "unirse_grupo": page_unirse_grupo,
+        "chat_grupal": page_chat_grupal,
+        "perfil": page_perfil,
+        "editar_perfil": page_editar_perfil
+    }
+
+    # Iniciar en "inicio"
+    go_to("inicio")
+
+# ============================================================
+# EJECUCIÓN PRINCIPAL
+# ============================================================
+def get_local_ip():
+    try:
+        hostname = socket.gethostname()
+        local_ip = socket.gethostbyname(hostname)
+        return local_ip
+    except:
+        return "127.0.0.1"
+
+if __name__ == "__main__":
+    PORT = int(os.environ.get("PORT", 5000))
+    logger.info("=" * 60)
+    logger.info("ÉLIX - APLICACIÓN INICIADA")
+    logger.info("=" * 60)
+    logger.info(f"Puerto: {PORT}")
+    logger.info(f"IP Local: {get_local_ip()}")
+    logger.info("=" * 60)
+    try:
+        ft.app(
+            target=main,
+            view=ft.WEB_BROWSER,
+            port=PORT,
+            host="localhost"
+        )
+    except Exception as e:
+        logger.error(f"Error al iniciar la aplicación: {e}")
